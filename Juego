@@ -1,0 +1,447 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+    <title>Mobile Zombie Survival</title>
+    <style>
+        * {
+            box-sizing: border-box;
+            user-select: none;
+            -webkit-user-select: none;
+            touch-action: manipulation;
+        }
+        body, html {
+            margin: 0;
+            padding: 0;
+            width: 100%;
+            height: 100%;
+            overflow: hidden;
+            background-color: #111;
+            font-family: sans-serif;
+        }
+        #gameCanvas {
+            background-color: #222;
+            display: block;
+            width: 100vw;
+            height: 100vh;
+        }
+        /* Mobile Touch Controls Overlay */
+        .controls-overlay {
+            position: absolute;
+            bottom: 20px;
+            left: 0;
+            right: 0;
+            top: 0;
+            pointer-events: none;
+            display: flex;
+            justify-content: space-between;
+            align-items: flex-end;
+            padding: 20px;
+        }
+        /* D-Pad Layout */
+        .dpad {
+            display: grid;
+            grid-template-columns: repeat(3, 50px);
+            grid-template-rows: repeat(3, 50px);
+            gap: 5px;
+            pointer-events: auto;
+        }
+        .dpad button {
+            background: rgba(255, 255, 255, 0.2);
+            border: 2px solid rgba(255, 255, 255, 0.4);
+            border-radius: 8px;
+            color: white;
+            font-size: 20px;
+            font-weight: bold;
+        }
+        .dpad button:active {
+            background: rgba(255, 255, 255, 0.5);
+        }
+        .btn-up { grid-column: 2; grid-row: 1; }
+        .btn-left { grid-column: 1; grid-row: 2; }
+        .btn-right { grid-column: 3; grid-row: 2; }
+        .btn-down { grid-column: 2; grid-row: 3; }
+
+        /* Action Buttons */
+        .action-buttons {
+            display: flex;
+            flex-direction: column;
+            gap: 10px;
+            pointer-events: auto;
+        }
+        .btn-action {
+            width: 70px;
+            height: 70px;
+            border-radius: 50%;
+            background: rgba(255, 0, 0, 0.4);
+            border: 2px solid rgba(255, 255, 255, 0.5);
+            color: white;
+            font-weight: bold;
+            font-size: 14px;
+        }
+        .btn-action:active {
+            background: rgba(255, 0, 0, 0.7);
+        }
+        #ui {
+            position: absolute;
+            top: 10px;
+            left: 10px;
+            color: white;
+            font-size: 16px;
+            text-shadow: 1px 1px 2px black;
+            pointer-events: none;
+        }
+    </style>
+</head>
+<body>
+
+    <div id="ui">
+        <div>Health: <span id="hp">100</span></div>
+        <div>Weapon: <span id="weapon">Fist</span></div>
+        <div>Ammo: <span id="ammo">Infinite</span></div>
+    </div>
+
+    <canvas id="gameCanvas"></canvas>
+
+    <!-- Touch Controls Overlay -->
+    <div class="controls-overlay">
+        <div class="dpad">
+            <button class="btn-up" id="btnUp">▲</button>
+            <button class="btn-left" id="btnLeft">◄</button>
+            <button class="btn-right" id="btnRight">►</button>
+            <button class="btn-down" id="btnDown">▼</button>
+        </div>
+        <div class="action-buttons">
+            <button class="btn-action" id="btnSwitch">SWAP</button>
+            <button class="btn-action" id="btnAttack">ATTACK</button>
+        </div>
+    </div>
+
+<script>
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+
+canvas.width = window.innerWidth;
+canvas.height = window.innerHeight;
+
+// Game State
+const player = {
+    x: canvas.width / 2,
+    y: canvas.height / 2,
+    radius: 15,
+    speed: 3,
+    hp: 100,
+    angle: 0,
+    weapons: ['Fist'],
+    currentWeaponIdx: 0,
+    ammo: {
+        'Fist': Infinity,
+        'Minigun': 0,
+        'Shotgun': 0
+    }
+};
+
+const input = { up: false, down: false, left: false, right: false };
+const enemies = [];
+const bullets = [];
+const pickups = [];
+
+// Weapon Stats Configuration
+const WEAPONS = {
+    'Fist': { range: 30, damage: 15, cooldown: 400, type: 'melee' },
+    'Minigun': { damage: 1, cooldown: 100, speed: 10, type: 'ranged' },
+    'Shotgun': { baseDamage: 20, maxDistance: 250, cooldown: 800, speed: 8, type: 'shotgun' }
+};
+
+let lastAttackTime = 0;
+
+// Set up Touch Controls
+function setupControl(id, key) {
+    const btn = document.getElementById(id);
+    btn.addEventListener('touchstart', (e) => { e.preventDefault(); input[key] = true; });
+    btn.addEventListener('touchend', (e) => { e.preventDefault(); input[key] = false; });
+    btn.addEventListener('mousedown', () => input[key] = true);
+    btn.addEventListener('mouseup', () => input[key] = false);
+}
+
+setupControl('btnUp', 'up');
+setupControl('btnDown', 'down');
+setupControl('btnLeft', 'left');
+setupControl('btnRight', 'right');
+
+document.getElementById('btnAttack').addEventListener('click', attack);
+document.getElementById('btnAttack').addEventListener('touchstart', (e) => { e.preventDefault(); attack(); });
+
+document.getElementById('btnSwitch').addEventListener('click', switchWeapon);
+document.getElementById('btnSwitch').addEventListener('touchstart', (e) => { e.preventDefault(); switchWeapon(); });
+
+function switchWeapon() {
+    if (player.weapons.length > 1) {
+        player.currentWeaponIdx = (player.currentWeaponIdx + 1) % player.weapons.length;
+        updateUI();
+    }
+}
+
+// Spawning Pickup Items (Weapons/Ammo)
+function spawnPickup() {
+    const rand = Math.random();
+    let type = null;
+    let amount = 0;
+
+    // Shotgun: 35% chance
+    if (rand < 0.35) {
+        type = 'Shotgun';
+        amount = 5; // 5 total ammo
+    } 
+    // Minigun: 10% chance
+    else if (rand >= 0.35 && rand < 0.45) {
+        type = 'Minigun';
+        amount = 50; // 50 ammo
+    }
+
+    if (type) {
+        pickups.push({
+            x: Math.random() * (canvas.width - 40) + 20,
+            y: Math.random() * (canvas.height - 40) + 20,
+            type: type,
+            amount: amount,
+            radius: 10
+        });
+    }
+}
+
+// Spawning Enemies
+function spawnEnemy() {
+    const isZombie = Math.random() > 0.4;
+    const x = Math.random() < 0.5 ? -20 : canvas.width + 20;
+    const y = Math.random() * canvas.height;
+
+    enemies.push({
+        x: x,
+        y: y,
+        type: isZombie ? 'Zombie' : 'Skeleton',
+        hp: isZombie ? 50 : 25,
+        maxHp: isZombie ? 50 : 25,
+        speed: isZombie ? 1 : 1.6,
+        radius: 12,
+        color: isZombie ? '#2e7d32' : '#e0e0e0'
+    });
+}
+
+setInterval(spawnEnemy, 2000);
+setInterval(spawnPickup, 7000);
+
+function attack() {
+    const now = Date.now();
+    const currentWeaponName = player.weapons[player.currentWeaponIdx];
+    const wConfig = WEAPONS[currentWeaponName];
+
+    if (now - lastAttackTime < wConfig.cooldown) return;
+
+    // Check Ammo
+    if (currentWeaponName !== 'Fist') {
+        if (player.ammo[currentWeaponName] <= 0) {
+            return; 
+        }
+        player.ammo[currentWeaponName]--;
+    }
+
+    lastAttackTime = now;
+
+    // Attack Logic
+    if (currentWeaponName === 'Fist') {
+        enemies.forEach(enemy => {
+            const dist = Math.hypot(enemy.x - player.x, enemy.y - player.y);
+            if (dist < wConfig.range + enemy.radius) {
+                enemy.hp -= wConfig.damage;
+            }
+        });
+    } else if (currentWeaponName === 'Minigun') {
+        bullets.push({
+            x: player.x,
+            y: player.y,
+            vx: Math.cos(player.angle) * wConfig.speed,
+            vy: Math.sin(player.angle) * wConfig.speed,
+            damage: wConfig.damage,
+            type: 'Minigun',
+            distTraveled: 0
+        });
+    } else if (currentWeaponName === 'Shotgun') {
+        // Shotgun fires 3 spreading pellets
+        for (let i = -1; i <= 1; i++) {
+            const spreadAngle = player.angle + (i * 0.15);
+            bullets.push({
+                x: player.x,
+                y: player.y,
+                vx: Math.cos(spreadAngle) * wConfig.speed,
+                vy: Math.sin(spreadAngle) * wConfig.speed,
+                type: 'Shotgun',
+                distTraveled: 0
+            });
+        }
+    }
+
+    updateUI();
+}
+
+function updateUI() {
+    const currentWeapon = player.weapons[player.currentWeaponIdx];
+    document.getElementById('hp').innerText = player.hp;
+    document.getElementById('weapon').innerText = currentWeapon;
+    document.getElementById('ammo').innerText = currentWeapon === 'Fist' ? 'Infinite' : player.ammo[currentWeapon];
+}
+
+// Main Game Loop
+function update() {
+    if (player.hp <= 0) return;
+
+    // Player Movement
+    let dx = 0;
+    let dy = 0;
+    if (input.up) dy -= 1;
+    if (input.down) dy += 1;
+    if (input.left) dx -= 1;
+    if (input.right) dx += 1;
+
+    if (dx !== 0 || dy !== 0) {
+        player.angle = Math.atan2(dy, dx);
+        player.x += Math.cos(player.angle) * player.speed;
+        player.y += Math.sin(player.angle) * player.speed;
+    }
+
+    // Keep player inside screen
+    player.x = Math.max(player.radius, Math.min(canvas.width - player.radius, player.x));
+    player.y = Math.max(player.radius, Math.min(canvas.height - player.radius, player.y));
+
+    // Handle Pickups
+    for (let i = pickups.length - 1; i >= 0; i--) {
+        const p = pickups[i];
+        if (Math.hypot(p.x - player.x, p.y - player.y) < player.radius + p.radius) {
+            if (!player.weapons.includes(p.type)) {
+                player.weapons.push(p.type);
+            }
+            player.ammo[p.type] += p.amount;
+            pickups.splice(i, 1);
+            updateUI();
+        }
+    }
+
+    // Handle Bullets
+    for (let i = bullets.length - 1; i >= 0; i--) {
+        const b = bullets[i];
+        b.x += b.vx;
+        b.y += b.vy;
+        
+        const distStep = Math.hypot(b.vx, b.vy);
+        b.distTraveled += distStep;
+
+        // Damage calculation for Shotgun (less damage the further it travels, starting at 20)
+        let currentDamage = b.damage;
+        if (b.type === 'Shotgun') {
+            currentDamage = Math.max(1, 20 - (b.distTraveled / 12)); 
+        }
+
+        let hit = false;
+        for (let j = enemies.length - 1; j >= 0; j--) {
+            const e = enemies[j];
+            if (Math.hypot(e.x - b.x, e.y - b.y) < e.radius) {
+                e.hp -= currentDamage;
+                hit = true;
+                break;
+            }
+        }
+
+        // Remove bullet if hit enemy or off-screen
+        if (hit || b.x < 0 || b.x > canvas.width || b.y < 0 || b.y > canvas.height) {
+            bullets.splice(i, 1);
+        }
+    }
+
+    // Handle Enemies
+    for (let i = enemies.length - 1; i >= 0; i--) {
+        const e = enemies[i];
+        
+        // Move towards player
+        const angle = Math.atan2(player.y - e.y, player.x - e.x);
+        e.x += Math.cos(angle) * e.speed;
+        e.y += Math.sin(angle) * e.speed;
+
+        // Attack Player
+        if (Math.hypot(player.x - e.x, player.y - e.y) < player.radius + e.radius) {
+            player.hp -= 0.2; // Continuous damage on contact
+            updateUI();
+            if (player.hp <= 0) {
+                alert('Game Over!');
+                location.reload();
+            }
+        }
+
+        // Enemy death
+        if (e.hp <= 0) {
+            enemies.splice(i, 1);
+        }
+    }
+}
+
+function draw() {
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+    // Draw Pickups
+    pickups.forEach(p => {
+        ctx.fillStyle = p.type === 'Minigun' ? '#ffeb3b' : '#ff9800';
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.radius, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = 'black';
+        ctx.font = '10px sans-serif';
+        ctx.fillText(p.type[0], p.x - 3, p.y + 3);
+    });
+
+    // Draw Player
+    ctx.fillStyle = '#2196f3';
+    ctx.beginPath();
+    ctx.arc(player.x, player.y, player.radius, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Player direction pointer
+    ctx.strokeStyle = 'white';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(player.x, player.y);
+    ctx.lineTo(player.x + Math.cos(player.angle) * 25, player.y + Math.sin(player.angle) * 25);
+    ctx.stroke();
+
+    // Draw Enemies
+    enemies.forEach(e => {
+        ctx.fillStyle = e.color;
+        ctx.beginPath();
+        ctx.arc(e.x, e.y, e.radius, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Draw enemy health bar
+        ctx.fillStyle = 'red';
+        ctx.fillRect(e.x - 10, e.y - 20, 20, 3);
+        ctx.fillStyle = 'green';
+        ctx.fillRect(e.x - 10, e.y - 20, (e.hp / e.maxHp) * 20, 3);
+    });
+
+    // Draw Bullets
+    ctx.fillStyle = '#ffff00';
+    bullets.forEach(b => {
+        ctx.beginPath();
+        ctx.arc(b.x, b.y, 3, 0, Math.PI * 2);
+        ctx.fill();
+    });
+}
+
+function gameLoop() {
+    update();
+    draw();
+    requestAnimationFrame(gameLoop);
+}
+
+gameLoop();
+</script>
+</body>
+</html>
